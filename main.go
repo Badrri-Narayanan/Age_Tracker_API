@@ -3,45 +3,47 @@ package main
 import (
 	"database/sql"
 	"fmt"
-	"net/http"
+	"log"
 	"os"
+	"time"
 
-	"main/controller"
-	"main/middleware"
+	"main/auth"
+	"main/server"
+	"main/store"
 
-	"github.com/gin-gonic/gin"
 	_ "github.com/lib/pq"
 )
 
 func main() {
 	port := os.Getenv("PORT")
-
 	if len(port) == 0 {
 		port = "8000"
 	}
 
-	router := gin.Default()
-	router.Use(middleware.HandleCrossOriginRequest())
-
 	connStr := os.Getenv("DATABASE_URL")
-
 	if len(connStr) == 0 {
 		connStr = "postgres://badrri:secret123@localhost:5432/test_db?sslmode=disable"
 	}
 
-	db, err := sql.Open("postgres", connStr)
-
-	if err != nil {
-		fmt.Println("Error", err)
-		panic("Error connecting to DB ")
+	tokenTTL := 24 * time.Hour
+	if raw := os.Getenv("JWT_TTL"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			log.Fatalf("JWT_TTL %q is not a duration such as 1h or 30m: %v", raw, err)
+		}
+		tokenTTL = parsed
 	}
 
-	router.GET("/", func(c *gin.Context) {
-		c.String(http.StatusOK, fmt.Sprintf("The server is up and running at port %v", port))
-	})
+	tokens, err := auth.NewTokenManager(os.Getenv("JWT_SECRET"), tokenTTL)
+	if err != nil {
+		log.Fatalf("JWT_SECRET: %v", err)
+	}
 
-	router.GET("/people/all", func(ctx *gin.Context) { controller.GetListOfPeople(ctx, db) })
-	router.POST("/people/add", func(ctx *gin.Context) { controller.AddPeople(ctx, db) })
+	db, err := sql.Open("postgres", connStr)
+	if err != nil {
+		log.Fatalf("Error connecting to DB: %v", err)
+	}
 
+	router := server.NewRouter(store.NewPostgres(db), tokens, port)
 	router.Run(fmt.Sprintf(":%v", port))
 }

@@ -6,6 +6,7 @@ require (
 	github.com/gin-gonic/gin v1.8.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/lib/pq v1.10.9
+	github.com/maypok86/otter/v2 v2.4.0
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/rs/cors/wrapper/gin v0.0.0-20220619195839-da52b0701de5
 	golang.org/x/crypto v0.61.0

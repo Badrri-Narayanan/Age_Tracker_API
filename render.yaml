@@ -16,3 +16,6 @@ services:
         generateValue: true
       - key: JWT_TTL
         value: 24h
+      # In-memory read cache; only correct while the service runs a single instance.
+      - key: CACHE_TTL
+        value: 10m

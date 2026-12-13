@@ -37,6 +37,7 @@ curl localhost:8000/customers/<can>/people -H 'Authorization: Bearer <access_tok
 | `DATABASE_URL` | yes in production | local test DB | Postgres connection string |
 | `JWT_SECRET` | yes | | At least 32 bytes. The server will not start without it. |
 | `JWT_TTL` | no | `24h` | How long a login token lasts |
+| `CACHE_TTL` | no | `10m` | How long reads are cached in memory. `0` turns the cache off. |
 | `PORT` | no | `8000` | |
 
 Run locally:
@@ -44,6 +45,18 @@ Run locally:
 ```bash
 JWT_SECRET=$(openssl rand -hex 32) go run .
 ```
+
+## Caching
+
+Reads are served from an in-memory cache (`store/cached.go`, built on [otter](https://github.com/maypok86/otter)) that wraps the database store:
+
+- Each customer's list of people is cached by their CAN, and user records by username, for `CACHE_TTL`. Each cache holds at most 10,000 entries; past that, otter evicts the entries least likely to be read again.
+- Writes go straight to the database. When a write finishes, even if it failed, that customer's entry is dropped, so their next read comes from the database. The entry is dropped rather than refilled, so the cache never holds data the database didn't return.
+- A read that started before a write finished can't put its outdated result in the cache: otter discards a value if the key is invalidated while it loads. Concurrent reads of the same key share one database query.
+- Database errors and usernames that don't exist aren't cached, so a new registration can log in straight away.
+- Ages are worked out on every request, so cached rows never show a stale age.
+
+The cache lives in one process. That's fine while the API runs as a single instance and nothing else writes to the database. With two or more instances, one wouldn't see the other's writes until its entry expired: set `CACHE_TTL=0` or move to a shared cache such as Redis. Changes made directly in the database also appear only after `CACHE_TTL`.
 
 ## Database migrations
 

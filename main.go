@@ -27,16 +27,7 @@ func main() {
 		connStr = "postgres://badrri:secret123@localhost:5432/test_db?sslmode=disable"
 	}
 
-	tokenTTL := 24 * time.Hour
-	if raw := os.Getenv("JWT_TTL"); raw != "" {
-		parsed, err := time.ParseDuration(raw)
-		if err != nil {
-			log.Fatalf("JWT_TTL %q is not a duration such as 1h or 30m: %v", raw, err)
-		}
-		tokenTTL = parsed
-	}
-
-	tokens, err := auth.NewTokenManager(os.Getenv("JWT_SECRET"), tokenTTL)
+	tokens, err := auth.NewTokenManager(os.Getenv("JWT_SECRET"), durationFromEnv("JWT_TTL", 24*time.Hour))
 	if err != nil {
 		log.Fatalf("JWT_SECRET: %v", err)
 	}
@@ -56,8 +47,29 @@ func main() {
 		log.Fatalf("Database migration failed, not starting: %v", err)
 	}
 
-	router := server.NewRouter(store.NewPostgres(conn), tokens, port)
+	var dataStore store.Store = store.NewPostgres(conn)
+	cacheTTL := durationFromEnv("CACHE_TTL", 10*time.Minute)
+	if cacheTTL > 0 {
+		cached := store.NewCached(dataStore, cacheTTL)
+		defer cached.Close()
+		dataStore = cached
+		log.Printf("caching reads for %v", cacheTTL)
+	}
+
+	router := server.NewRouter(dataStore, tokens, port)
 	if err := router.Run(fmt.Sprintf(":%v", port)); err != nil {
 		log.Fatalf("Server stopped: %v", err)
 	}
+}
+
+func durationFromEnv(name string, fallback time.Duration) time.Duration {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed < 0 {
+		log.Fatalf("%s %q is not a duration such as 1h, 30m or 0: %v", name, raw, err)
+	}
+	return parsed
 }

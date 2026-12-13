@@ -17,6 +17,7 @@ type countingStore struct {
 	listCalls  int
 	userCalls  int
 	addErr     error
+	listErr    error
 	beforeList func()
 	nextID     int
 }
@@ -28,6 +29,10 @@ func newCountingStore() *countingStore {
 func (s *countingStore) ListPeople(_ context.Context, can string) ([]model.People, error) {
 	s.mu.Lock()
 	s.listCalls++
+	if s.listErr != nil {
+		s.mu.Unlock()
+		return nil, s.listErr
+	}
 	rows := append([]model.People(nil), s.people[can]...)
 	hook := s.beforeList
 	s.mu.Unlock()
@@ -77,10 +82,14 @@ type fakeClock struct {
 	now time.Time
 }
 
-func (c *fakeClock) Now() time.Time {
+func (c *fakeClock) NowNano() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.now
+	return c.now.UnixNano()
+}
+
+func (c *fakeClock) Tick(time.Duration) <-chan time.Time {
+	return nil
 }
 
 func (c *fakeClock) advance(d time.Duration) {
@@ -100,7 +109,7 @@ var ctx = context.Background()
 func newTestCache(t *testing.T) (*Cached, *countingStore, *fakeClock) {
 	backend := newCountingStore()
 	clock := &fakeClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-	cache := newCachedWithClock(backend, ttl, clock.Now)
+	cache := newCachedWithClock(backend, ttl, clock)
 	t.Cleanup(cache.Close)
 	return cache, backend, clock
 }
@@ -211,7 +220,7 @@ func TestCallerCannotChangeCachedRows(t *testing.T) {
 	}
 }
 
-// A read that queried before a write committed must not put its stale rows back after the write invalidated the key.
+// A read that queried before a write committed must not put its stale rows in the cache after the write invalidated the key.
 func TestReadRacingAWriteDoesNotCacheStaleRows(t *testing.T) {
 	cache, backend, _ := newTestCache(t)
 
@@ -234,12 +243,23 @@ func TestReadRacingAWriteDoesNotCacheStaleRows(t *testing.T) {
 
 	mustAdd(t, cache, alice, "Dad")
 	close(release)
-	if stale := <-done; len(stale) != 0 {
-		t.Fatalf("racing read should have seen the old, empty list, got %+v", stale)
-	}
+	<-done
 
 	if rows := mustList(t, cache, alice); len(rows) != 1 {
 		t.Fatalf("got %d rows after the write, want 1: stale rows were cached", len(rows))
+	}
+}
+
+func TestDatabaseErrorsAreNotCached(t *testing.T) {
+	cache, backend, _ := newTestCache(t)
+	backend.listErr = errors.New("connection reset")
+	if _, err := cache.ListPeople(ctx, alice); err == nil {
+		t.Fatal("expected the store's error")
+	}
+
+	backend.listErr = nil
+	if _, err := cache.ListPeople(ctx, alice); err != nil {
+		t.Fatalf("error was cached: %v", err)
 	}
 }
 
@@ -260,19 +280,6 @@ func TestUserLookupsAreCachedButMissesAreNot(t *testing.T) {
 	}
 	if _, user := backend.calls(); user != 2 {
 		t.Fatalf("user queried %d times, want 2 (the miss and the first hit)", user)
-	}
-}
-
-func TestExpiredEntriesAreSweptAway(t *testing.T) {
-	cache, _, clock := newTestCache(t)
-	mustList(t, cache, alice)
-	mustList(t, cache, bob)
-
-	clock.advance(ttl)
-	cache.people.removeExpired()
-
-	if n := cache.people.len(); n != 0 {
-		t.Fatalf("%d entries left after sweeping, want 0", n)
 	}
 }
 

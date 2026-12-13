@@ -45,16 +45,45 @@ Run locally:
 JWT_SECRET=$(openssl rand -hex 32) go run .
 ```
 
-## Database
+## Database migrations
 
-- New database: run `DbSchema/schema.sql`, then `DbSchema/stored_procedure.sql`.
-- Existing single-user database: run `DbSchema/migrations/001_multi_user.sql`, then `DbSchema/stored_procedure.sql`. Existing people have no owner afterwards, so nobody sees them. The end of the migration file shows how to assign them to your CAN or delete them.
+The schema is managed by versioned SQL migrations in `db/migrations`, applied automatically when the server starts, much like Flyway in Spring Boot. It uses [goose](https://github.com/pressly/goose).
+
+- On startup the server connects to the database, applies any migrations it has not applied before, in version order, and only then starts serving. If a migration fails, that migration is rolled back and the server does not start.
+- Applied versions are recorded in the `goose_db_version` table, so a restart with nothing new is a no-op.
+- The migration files are built into the binary, so nothing extra needs to be deployed.
+
+To change the schema, add a new file with the next number, for example `db/migrations/00004_add_person_notes.sql`:
+
+```sql
+-- +goose Up
+ALTER TABLE people ADD COLUMN notes TEXT;
+```
+
+- Never edit a migration that has already run anywhere; add a new one instead.
+- Wrap anything containing semicolons inside `$$ ... $$`, such as function bodies, in `-- +goose StatementBegin` and `-- +goose StatementEnd`.
+- Migrations only go forward. To undo a change, write a new migration that reverses it.
+
+The first three migrations also upgrade databases created before migrations existed, including ones upgraded by hand with the old `DbSchema` scripts. People created before multi-user support have no owner, so nobody sees them. To keep them, register through the API and run, with your CAN:
+
+```sql
+UPDATE people SET can = '<your CAN>' WHERE can IS NULL;
+```
+
+### Testing migrations
+
+The migration tests need a Postgres server and a user that can create databases. They skip when `TEST_DATABASE_URL` is not set.
+
+```bash
+docker run -d --rm --name pg-test -e POSTGRES_PASSWORD=pw -p 55432:5432 postgres:16-alpine
+TEST_DATABASE_URL='postgres://postgres:pw@localhost:55432/postgres?sslmode=disable' go test ./db/
+```
 
 ## Deployment
 
 The API is hosted on [Render](https://render.com) (free web service) using the `render.yaml` Blueprint, backed by a free Postgres database on [Neon](https://neon.tech).
 
-1. Create a Neon project and run the database scripts above in its SQL editor.
+1. Create a Neon project. There is no need to run any SQL: the server creates and upgrades the schema itself on startup.
 2. In Render, choose **New > Blueprint**, select this repository, and paste the Neon connection string as `DATABASE_URL` when prompted. Render generates `JWT_SECRET` for you.
 3. Every push to `main` redeploys automatically.
 

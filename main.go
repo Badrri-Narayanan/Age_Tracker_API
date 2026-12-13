@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"main/auth"
+	"main/db"
 	"main/server"
 	"main/store"
 
@@ -39,11 +41,23 @@ func main() {
 		log.Fatalf("JWT_SECRET: %v", err)
 	}
 
-	db, err := sql.Open("postgres", connStr)
+	conn, err := sql.Open("postgres", connStr)
 	if err != nil {
 		log.Fatalf("Error connecting to DB: %v", err)
 	}
 
-	router := server.NewRouter(store.NewPostgres(db), tokens, port)
-	router.Run(fmt.Sprintf(":%v", port))
+	// A suspended Neon database can take several seconds to wake on the first connection.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := conn.PingContext(ctx); err != nil {
+		log.Fatalf("Cannot reach the database: %v", err)
+	}
+	if err := db.Migrate(ctx, conn); err != nil {
+		log.Fatalf("Database migration failed, not starting: %v", err)
+	}
+
+	router := server.NewRouter(store.NewPostgres(conn), tokens, port)
+	if err := router.Run(fmt.Sprintf(":%v", port)); err != nil {
+		log.Fatalf("Server stopped: %v", err)
+	}
 }
